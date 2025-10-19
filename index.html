@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Alcatel 1s GeoFinder + AI</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0f1220; --card:#15192e; --accent:#59c9a5; --muted:#8ea0c0; --text:#eef2ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial; background:var(--bg); color:var(--text); }
+  header { padding:16px 20px; border-bottom:1px solid #1f2440; position:sticky; top:0; background:var(--bg); z-index:10; }
+  header h1 { margin:0; font-size:18px; letter-spacing:0.3px; }
+  header small { color:var(--muted); display:block; margin-top:4px; }
+  main { display:grid; grid-template-columns:340px 1fr; gap:16px; padding:16px; }
+  @media (max-width:960px){ main{ grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid #1f2440; border-radius:12px; padding:14px; }
+  .row { display:flex; gap:10px; align-items:center; }
+  label { font-size:12px; color:var(--muted); margin-bottom:6px; display:block; }
+  input, select, textarea { width:100%; background:#0d1022; color:var(--text); border:1px solid #23294a; border-radius:10px; padding:10px 12px; font-size:14px; }
+  textarea { min-height:90px; resize:vertical; }
+  button { background:var(--accent); color:#081016; border:none; border-radius:10px; padding:10px 14px; font-weight:600; cursor:pointer; }
+  button.secondary { background:#23294a; color:var(--text); }
+  button.ghost { background:transparent; border:1px solid #23294a; color:var(--muted); }
+  .kv { display:grid; grid-template-columns:140px 1fr; gap:8px; margin-top:8px; }
+  .kv div { font-size:13px; }
+  .mono { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .status { font-size:12px; color:var(--muted); margin-top:8px; min-height:20px; }
+  #map { height:420px; border-radius:12px; overflow:hidden; }
+  .pill { display:inline-block; padding:6px 10px; background:#0d1022; border:1px solid #23294a; border-radius:999px; font-size:12px; color:var(--muted); }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .footer { font-size:12px; color:var(--muted); text-align:center; padding:10px 0 20px; }
+</style>
+<!-- Leaflet CSS -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="" crossorigin="">
+</head>
+<body>
+<header>
+  <h1>Alcatel 1s GeoFinder</h1>
+  <small>Find, view, and share device location. Includes AI prompt stub for natural-language queries.</small>
+</header>
+
+<main>
+  <!-- Left column: controls -->
+  <section class="card">
+    <label>Device</label>
+    <div class="row">
+      <select id="device">
+        <option>Alcatel 1s</option>
+        <option>Alcatel 1</option>
+        <option>Alcatel 1x</option>
+        <option>Custom device</option>
+      </select>
+      <button id="btnIdentify" class="secondary">Identify</button>
+    </div>
+
+    <label style="margin-top:12px;">Identifier (IMEI or tag)</label>
+    <input id="identifier" class="mono" placeholder="e.g., IMEI: 3567••••••••••• or asset tag" autocomplete="off">
+
+    <div class="grid2" style="margin-top:12px;">
+      <button id="btnGetLocation">Get my location</button>
+      <button id="btnPasteLink" class="secondary">Paste share link</button>
+    </div>
+
+    <div class="grid2" style="margin-top:8px;">
+      <button id="btnShare" class="ghost">Copy share link</button>
+      <button id="btnClear" class="ghost">Clear</button>
+    </div>
+
+    <div class="kv">
+      <div class="pill">Latitude</div><div id="kvLat" class="mono">–</div>
+      <div class="pill">Longitude</div><div id="kvLng" class="mono">–</div>
+      <div class="pill">Accuracy</div><div id="kvAcc" class="mono">–</div>
+      <div class="pill">Timestamp</div><div id="kvTs" class="mono">–</div>
+      <div class="pill">Address</div><div id="kvAddr" class="mono">–</div>
+    </div>
+
+    <div class="status" id="status">Idle.</div>
+
+    <label style="margin-top:12px;">AI query (natural language)</label>
+    <textarea id="aiInput" placeholder="e.g., “Find last known location for Alcatel 1s with ID 3567… and summarize accuracy.”"></textarea>
+    <div class="row" style="margin-top:8px;">
+      <button id="btnAskAI">Ask AI</button>
+      <button id="btnExplain" class="secondary">Explain current location</button>
+    </div>
+    <label style="margin-top:10px;">AI result</label>
+    <textarea id="aiOutput" readonly placeholder="Responses will appear here…"></textarea>
+  </section>
+
+  <!-- Right column: map -->
+  <section class="card">
+    <div id="map"></div>
+  </section>
+</main>
+
+<div class="footer">Single-file app. Map: Leaflet + OSM. AI endpoint is a placeholder—wire to your backend.</div>
+
+<!-- Leaflet JS -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="" crossorigin=""></script>
+<script>
+(function(){
+  // Map init
+  const map = L.map('map', { zoomControl:true, attributionControl:true }).setView([37.041, 22.972], 13);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom:19, attribution:'© OpenStreetMap contributors'
+  }).addTo(map);
+  let marker = null, circle = null;
+
+  const el = (id) => document.getElementById(id);
+  const deviceEl = el('device');
+  const idEl = el('identifier');
+  const statusEl = el('status');
+  const latEl = el('kvLat'), lngEl = el('kvLng'), accEl = el('kvAcc'), tsEl = el('kvTs'), addrEl = el('kvAddr');
+  const aiIn = el('aiInput'), aiOut = el('aiOutput');
+
+  function setStatus(msg){ statusEl.textContent = msg; }
+  function fmtTs(ts){
+    try { return new Date(ts).toLocaleString(); } catch { return String(ts); }
+  }
+  function updateMap(lat, lng, acc){
+    if (!isFinite(lat) || !isFinite(lng)) return;
+    if (marker) map.removeLayer(marker);
+    if (circle) map.removeLayer(circle);
+    marker = L.marker([lat, lng]).addTo(map);
+    circle = acc && acc>0 ? L.circle([lat,lng], { radius: acc, color:'#59c9a5', fillColor:'#59c9a5', fillOpacity:0.15 }) : null;
+    if (circle) circle.addTo(map);
+    map.setView([lat, lng], acc && acc<50 ? 17 : 15);
+  }
+
+  async function reverseGeocode(lat, lng){
+    try {
+      const url = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=jsonv2`;
+      const r = await fetch(url, { headers:{'Accept':'application/json'} });
+      if (!r.ok) return 'Address lookup failed';
+      const j = await r.json();
+      return j.display_name || 'Address not found';
+    } catch (e) { return 'Address lookup error'; }
+  }
+
+  // Geolocation from browser (for demo and quick checks)
+  async function getBrowserLocation(){
+    if (!('geolocation' in navigator)) { setStatus('Geolocation not supported in this browser.'); return; }
+    setStatus('Requesting location…');
+    navigator.geolocation.getCurrentPosition(async (pos)=>{
+      const { latitude:lat, longitude:lng, accuracy:acc } = pos.coords;
+      latEl.textContent = lat.toFixed(6);
+      lngEl.textContent = lng.toFixed(6);
+      accEl.textContent = (acc||0).toFixed(0) + ' m';
+      tsEl.textContent = fmtTs(pos.timestamp);
+      updateMap(lat, lng, acc);
+      const addr = await reverseGeocode(lat, lng);
+      addrEl.textContent = addr;
+      setStatus('Location updated from device/browser.');
+    }, (err)=>{
+      setStatus('Location error: ' + (err && err.message || 'Unknown'));
+    }, { enableHighAccuracy:true, timeout:15000, maximumAge:0 });
+  }
+
+  // Share link compose/decompose
+  function buildShareLink(){
+    const q = new URLSearchParams();
+    if (latEl.textContent !== '–' && lngEl.textContent !== '–') {
+      q.set('lat', latEl.textContent);
+      q.set('lng', lngEl.textContent);
+      q.set('acc', accEl.textContent.replace(' m',''));
+      q.set('ts', tsEl.textContent);
+      q.set('addr', addrEl.textContent);
+    }
+    if (deviceEl.value) q.set('device', deviceEl.value);
+    if (idEl.value) q.set('id', idEl.value);
+    return location.origin + location.pathname + '?' + q.toString();
+  }
+  function parseShareLink(str){
+    try{
+      const u = new URL(str.trim());
+      const q = u.searchParams;
+      const lat = parseFloat(q.get('lat')); const lng = parseFloat(q.get('lng'));
+      const acc = parseFloat(q.get('acc'));
+      const ts = q.get('ts'); const addr = q.get('addr');
+      const dev = q.get('device'); const id = q.get('id');
+      if (dev) deviceEl.value = dev;
+      if (id) idEl.value = id;
+      if (isFinite(lat) && isFinite(lng)) {
+        latEl.textContent = lat.toFixed(6);
+        lngEl.textContent = lng.toFixed(6);
+        accEl.textContent = isFinite(acc) ? acc.toFixed(0)+' m' : '–';
+        tsEl.textContent = ts || '–';
+        addrEl.textContent = addr || '–';
+        updateMap(lat, lng, acc);
+        setStatus('Parsed location from link.');
+      } else {
+        setStatus('Link parsed. No coordinates found.');
+      }
+    } catch {
+      setStatus('Invalid link.');
+    }
+  }
+
+  // AI stub: replace with your backend call
+  async function callAI(prompt, context){
+    // Example backend contract:
+    // POST /api/llm  { prompt:string, context:{ device, id, coords:{lat,lng,acc}, timestamp, address } }
+    // -> { text:string }
+    try{
+      const payload = {
+        prompt,
+        context
+      };
+      // Replace with your endpoint
+      const r = await fetch('/api/llm', {
+        method:'POST',
+        headers:{ 'Content-Type':'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!r.ok) throw new Error('AI endpoint error');
+      const j = await r.json();
+      return j.text || '(No response)';
+    } catch(e){
+      // Local fallback: quick, deterministic summary
+      const { device, id, coords, timestamp, address } = context || {};
+      const parts = [];
+      if (prompt) parts.push('Query: ' + prompt.trim());
+      if (device) parts.push('Device: ' + device);
+      if (id) parts.push('Identifier: ' + id);
+      if (coords && isFinite(coords.lat) && isFinite(coords.lng)) {
+        parts.push(`Location: ${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)} (±${(coords.acc||0).toFixed(0)} m)`);
+      }
+      if (timestamp) parts.push('Time: ' + timestamp);
+      if (address) parts.push('Address: ' + address);
+      parts.push('Note: AI backend not connected. This is a local summary.');
+      return parts.join('\n');
+    }
+  }
+
+  // Buttons
+  el('btnGetLocation').addEventListener('click', getBrowserLocation);
+  el('btnShare').addEventListener('click', async ()=>{
+    const link = buildShareLink();
+    try { await navigator.clipboard.writeText(link); setStatus('Share link copied.'); }
+    catch { setStatus('Could not copy. Link: ' + link); }
+  });
+  el('btnPasteLink').addEventListener('click', async ()=>{
+    try {
+      const txt = await navigator.clipboard.readText();
+      parseShareLink(txt);
+    } catch {
+      setStatus('Clipboard paste failed.');
+    }
+  });
+  el('btnClear').addEventListener('click', ()=>{
+    latEl.textContent = '–'; lngEl.textContent = '–'; accEl.textContent = '–'; tsEl.textContent = '–'; addrEl.textContent = '–';
+    if (marker) { map.removeLayer(marker); marker=null; }
+    if (circle) { map.removeLayer(circle); circle=null; }
+    setStatus('Cleared.');
+  });
+
+  el('btnIdentify').addEventListener('click', ()=>{
+    // Lightweight device note (no sensitive details)
+    const dev = deviceEl.value;
+    setStatus(`Selected device: ${dev}. You can set an identifier (IMEI or tag) for tracking context.`);
+  });
+
+  el('btnAskAI').addEventListener('click', async ()=>{
+    const ctx = {
+      device: deviceEl.value,
+      id: idEl.value,
+      coords: {
+        lat: parseFloat(latEl.textContent),
+        lng: parseFloat(lngEl.textContent),
+        acc: parseFloat(accEl.textContent.replace(' m',''))
+      },
+      timestamp: tsEl.textContent,
+      address: addrEl.textContent
+    };
+    setStatus('Sending to AI…');
+    const res = await callAI(aiIn.value, ctx);
+    aiOut.value = res;
+    setStatus('AI response ready.');
+  });
+
+  el('btnExplain').addEventListener('click', async ()=>{
+    const prompt = 'Explain this location in plain language: nearby landmarks, accuracy implications, and likely neighborhood.';
+    const ctx = {
+      device: deviceEl.value,
+      id: idEl.value,
+      coords: {
+        lat: parseFloat(latEl.textContent),
+        lng: parseFloat(lngEl.textContent),
+        acc: parseFloat(accEl.textContent.replace(' m',''))
+      },
+      timestamp: tsEl.textContent,
+      address: addrEl.textContent
+    };
+    setStatus('Sending to AI…');
+    const res = await callAI(prompt, ctx);
+    aiOut.value = res;
+    setStatus('AI response ready.');
+  });
+
+  // If the page is opened with a query string, auto-parse it
+  (function autoParse(){
+    if (location.search && location.search.length > 1) {
+      parseShareLink(location.href);
+    }
+  })();
+})();
+</script>
+</body>
+</html>
